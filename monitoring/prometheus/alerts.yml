@@ -1,0 +1,159 @@
+groups:
+  # ─────────────────────────────────────────
+  # Infrastructure Alerts
+  # ─────────────────────────────────────────
+  - name: infrastructure
+    interval: 30s
+    rules:
+      - alert: NodeCPUHighUsage
+        expr: |
+          100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "High CPU usage on {{ $labels.instance }}"
+          description: "CPU usage is {{ $value | humanize }}% on {{ $labels.instance }} for 5 minutes."
+          runbook: "https://runbooks.fintech.internal/high-cpu"
+
+      - alert: NodeMemoryHighUsage
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 90
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "High memory usage on {{ $labels.instance }}"
+          description: "Memory usage is {{ $value | humanize }}% on {{ $labels.instance }}."
+          runbook: "https://runbooks.fintech.internal/high-memory"
+
+      - alert: NodeDiskSpaceLow
+        expr: |
+          (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 < 15
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Low disk space on {{ $labels.instance }}"
+          description: "Disk space is {{ $value | humanize }}% available on {{ $labels.instance }}."
+
+      - alert: NodeDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Node {{ $labels.instance }} is down"
+          description: "Node {{ $labels.instance }} has been unreachable for 2 minutes."
+
+  # ─────────────────────────────────────────
+  # Kubernetes Alerts
+  # ─────────────────────────────────────────
+  - name: kubernetes
+    interval: 30s
+    rules:
+      - alert: KubePodCrashLooping
+        expr: |
+          rate(kube_pod_container_status_restarts_total[15m]) * 60 * 5 > 5
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is crash looping"
+          description: "Pod {{ $labels.pod }} in {{ $labels.namespace }} has restarted {{ $value }} times in the last 15 minutes."
+
+      - alert: KubePodNotReady
+        expr: |
+          kube_pod_status_ready{condition="true"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} not ready"
+          description: "Pod {{ $labels.pod }} in namespace {{ $labels.namespace }} has been not ready for 10 minutes."
+
+      - alert: KubeDeploymentReplicasMismatch
+        expr: |
+          kube_deployment_spec_replicas != kube_deployment_status_available_replicas
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} replica mismatch"
+          description: "Deployment {{ $labels.deployment }} in {{ $labels.namespace }} has {{ $value }} unavailable replicas."
+
+      - alert: KubeHPAMaxedOut
+        expr: |
+          kube_horizontalpodautoscaler_status_current_replicas ==
+          kube_horizontalpodautoscaler_spec_max_replicas
+        for: 15m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "HPA {{ $labels.namespace }}/{{ $labels.hpa }} at maximum replicas"
+          description: "HPA is at max capacity. Consider increasing maxReplicas."
+
+  # ─────────────────────────────────────────
+  # Application (FinTech) Alerts
+  # ─────────────────────────────────────────
+  - name: fintech-application
+    interval: 30s
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m])) /
+          sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          team: fintech
+        annotations:
+          summary: "High HTTP error rate detected"
+          description: "Error rate is {{ $value | humanizePercentage }} over the last 5 minutes."
+          runbook: "https://runbooks.fintech.internal/high-error-rate"
+
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) > 2
+        for: 5m
+        labels:
+          severity: warning
+          team: fintech
+        annotations:
+          summary: "High API latency detected"
+          description: "95th percentile latency is {{ $value | humanizeDuration }}."
+
+      - alert: SLOBreach
+        expr: |
+          (
+            sum(rate(http_requests_total{status!~"5.."}[1h])) /
+            sum(rate(http_requests_total[1h]))
+          ) < 0.999
+        for: 5m
+        labels:
+          severity: critical
+          team: fintech
+          slo: availability
+        annotations:
+          summary: "SLO breach: Availability below 99.9%"
+          description: "Current availability is {{ $value | humanizePercentage }}. SLO target: 99.9%"
+          runbook: "https://runbooks.fintech.internal/slo-breach"
+
+      - alert: TransactionProcessingDelayed
+        expr: |
+          fintech_transaction_processing_duration_seconds{quantile="0.99"} > 10
+        for: 3m
+        labels:
+          severity: critical
+          team: fintech
+        annotations:
+          summary: "Transaction processing is delayed"
+          description: "99th percentile transaction time is {{ $value }}s. Expected: < 10s"

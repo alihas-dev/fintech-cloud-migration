@@ -1,0 +1,112 @@
+global:
+  resolve_timeout: 5m
+  slack_api_url: "YOUR_SLACK_WEBHOOK_URL"
+  pagerduty_url: "https://events.pagerduty.com/v2/enqueue"
+
+# ─────────────────────────────────────────
+# Templates
+# ─────────────────────────────────────────
+templates:
+  - "/etc/alertmanager/templates/*.tmpl"
+
+# ─────────────────────────────────────────
+# Routing Tree
+# ─────────────────────────────────────────
+route:
+  group_by: ["alertname", "cluster", "namespace"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  receiver: "slack-default"
+
+  routes:
+    # Critical alerts → PagerDuty immediately
+    - match:
+        severity: critical
+      receiver: pagerduty-critical
+      group_wait: 10s
+      repeat_interval: 1h
+
+    # SLO breach → both PagerDuty and Slack
+    - match:
+        slo: availability
+      receiver: slo-breach
+      group_wait: 10s
+
+    # Platform team alerts
+    - match:
+        team: platform
+      receiver: slack-platform
+      group_wait: 1m
+      repeat_interval: 4h
+
+    # FinTech team alerts
+    - match:
+        team: fintech
+      receiver: slack-fintech
+      group_wait: 1m
+      repeat_interval: 4h
+
+# ─────────────────────────────────────────
+# Receivers
+# ─────────────────────────────────────────
+receivers:
+  - name: "slack-default"
+    slack_configs:
+      - channel: "#alerts-general"
+        send_resolved: true
+        title: '{{ template "slack.fintech.title" . }}'
+        text: '{{ template "slack.fintech.text" . }}'
+        color: '{{ if eq .Status "firing" }}danger{{ else }}good{{ end }}'
+
+  - name: "slack-platform"
+    slack_configs:
+      - channel: "#alerts-platform"
+        send_resolved: true
+        title: "🔧 Platform Alert: {{ .GroupLabels.alertname }}"
+        text: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
+
+  - name: "slack-fintech"
+    slack_configs:
+      - channel: "#alerts-fintech"
+        send_resolved: true
+        title: "💳 FinTech Alert: {{ .GroupLabels.alertname }}"
+        text: "{{ range .Alerts }}{{ .Annotations.description }}\n{{ end }}"
+
+  - name: "pagerduty-critical"
+    pagerduty_configs:
+      - routing_key: "YOUR_PAGERDUTY_ROUTING_KEY"
+        description: '{{ template "pagerduty.default.description" . }}'
+        severity: '{{ if eq .CommonLabels.severity "critical" }}critical{{ else }}warning{{ end }}'
+        details:
+          firing: '{{ .Alerts.Firing | len }}'
+          resolved: '{{ .Alerts.Resolved | len }}'
+          num_firing: '{{ .Alerts.Firing | len }}'
+
+  - name: "slo-breach"
+    pagerduty_configs:
+      - routing_key: "YOUR_PAGERDUTY_ROUTING_KEY"
+        severity: critical
+    slack_configs:
+      - channel: "#slo-alerts"
+        send_resolved: true
+        title: "🚨 SLO BREACH: {{ .GroupLabels.alertname }}"
+        text: "{{ range .Alerts }}{{ .Annotations.description }}\nRunbook: {{ .Annotations.runbook }}\n{{ end }}"
+
+# ─────────────────────────────────────────
+# Inhibition Rules
+# ─────────────────────────────────────────
+inhibit_rules:
+  # If a node is down, suppress all other alerts from that node
+  - source_match:
+      alertname: "NodeDown"
+    target_match_re:
+      alertname: ".+"
+    equal: ["instance"]
+
+  # If critical fires, suppress warning
+  - source_match:
+      severity: critical
+    target_match:
+      severity: warning
+    equal: ["alertname", "namespace"]

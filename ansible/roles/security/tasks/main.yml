@@ -1,0 +1,120 @@
+---
+# Security Hardening Tasks — CIS Benchmark aligned
+
+- name: Ensure SSH root login is disabled
+  lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^PermitRootLogin"
+    line: "PermitRootLogin no"
+    state: present
+  notify: restart sshd
+
+- name: Disable password authentication over SSH
+  lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^PasswordAuthentication"
+    line: "PasswordAuthentication no"
+    state: present
+  notify: restart sshd
+
+- name: Set SSH MaxAuthTries
+  lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^MaxAuthTries"
+    line: "MaxAuthTries 3"
+    state: present
+  notify: restart sshd
+
+- name: Configure SSH idle timeout (5 minutes)
+  lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    state: present
+  loop:
+    - { regexp: "^ClientAliveInterval", line: "ClientAliveInterval 300" }
+    - { regexp: "^ClientAliveCountMax", line: "ClientAliveCountMax 0" }
+  notify: restart sshd
+
+- name: Enable and configure UFW firewall
+  ufw:
+    state: enabled
+    policy: deny
+    direction: incoming
+  when: ansible_os_family == "Debian"
+
+- name: Allow SSH through firewall
+  ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+  when: ansible_os_family == "Debian"
+
+- name: Install and enable fail2ban
+  package:
+    name: fail2ban
+    state: present
+
+- name: Configure fail2ban for SSH
+  copy:
+    dest: /etc/fail2ban/jail.local
+    content: |
+      [DEFAULT]
+      bantime  = 3600
+      findtime = 600
+      maxretry = 3
+
+      [sshd]
+      enabled  = true
+      port     = 22
+      filter   = sshd
+      logpath  = /var/log/auth.log
+      maxretry = 3
+  notify: restart fail2ban
+
+- name: Set file permissions on sensitive files
+  file:
+    path: "{{ item.path }}"
+    mode: "{{ item.mode }}"
+    owner: root
+    group: root
+  loop:
+    - { path: "/etc/passwd", mode: "0644" }
+    - { path: "/etc/shadow", mode: "0640" }
+    - { path: "/etc/gshadow", mode: "0640" }
+    - { path: "/etc/group", mode: "0644" }
+
+- name: Disable unused filesystems
+  copy:
+    dest: /etc/modprobe.d/disable-filesystems.conf
+    content: |
+      install cramfs /bin/true
+      install freevxfs /bin/true
+      install jffs2 /bin/true
+      install hfs /bin/true
+      install hfsplus /bin/true
+      install squashfs /bin/true
+      install udf /bin/true
+
+- name: Configure auditd rules
+  copy:
+    dest: /etc/audit/rules.d/fintech-audit.rules
+    content: |
+      # Monitor authentication events
+      -w /var/log/auth.log -p wa -k auth_log
+      # Monitor sudoers changes
+      -w /etc/sudoers -p wa -k sudoers
+      # Monitor SSH config changes
+      -w /etc/ssh/sshd_config -p wa -k sshd_config
+      # Monitor user/group changes
+      -w /etc/passwd -p wa -k passwd_changes
+      -w /etc/shadow -p wa -k shadow_changes
+      # Monitor privileged command execution
+      -a always,exit -F arch=b64 -S execve -F euid=0 -k root_commands
+  notify: restart auditd
+
+- name: Ensure auditd is running
+  service:
+    name: auditd
+    state: started
+    enabled: yes

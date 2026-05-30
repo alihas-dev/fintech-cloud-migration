@@ -1,0 +1,170 @@
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+
+pool:
+  vmImage: "ubuntu-latest"
+
+variables:
+  azureSubscription: "fintech-azure-service-connection"
+  acrName: "fintechacr"
+  aksCluster: "fintech-aks"
+  resourceGroup: "fintech-prod-rg"
+  imageRepository: "fintech-app"
+  dockerfilePath: "$(Build.SourcesDirectory)/Dockerfile"
+  tag: "$(Build.BuildId)"
+  helmChartPath: "$(Build.SourcesDirectory)/kubernetes/helm/fintech-app"
+
+stages:
+  # ─────────────────────────────────────────
+  # Stage 1: Validate
+  # ─────────────────────────────────────────
+  - stage: Validate
+    displayName: "Validate & Lint"
+    jobs:
+      - job: TerraformValidate
+        displayName: "Terraform Validate"
+        steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: "1.7.0"
+
+          - script: |
+              cd terraform/azure
+              terraform init -backend=false
+              terraform validate
+              terraform fmt -check
+            displayName: "Validate Azure Terraform"
+
+      - job: HelmLint
+        displayName: "Helm Lint"
+        steps:
+          - task: HelmInstaller@1
+            inputs:
+              helmVersion: "3.14.0"
+
+          - script: helm lint $(helmChartPath)
+            displayName: "Lint Helm Chart"
+
+  # ─────────────────────────────────────────
+  # Stage 2: Build & Push
+  # ─────────────────────────────────────────
+  - stage: Build
+    displayName: "Build & Push Image"
+    dependsOn: Validate
+    jobs:
+      - job: BuildAndPush
+        displayName: "Docker Build & Push to ACR"
+        steps:
+          - task: Docker@2
+            displayName: "Login to ACR"
+            inputs:
+              command: login
+              containerRegistry: "$(acrName)-connection"
+
+          - task: Docker@2
+            displayName: "Build & Push Image"
+            inputs:
+              command: buildAndPush
+              repository: "$(imageRepository)"
+              dockerfile: "$(dockerfilePath)"
+              containerRegistry: "$(acrName)-connection"
+              tags: |
+                $(tag)
+                latest
+
+          - task: PublishPipelineArtifact@1
+            inputs:
+              targetPath: "$(Build.SourcesDirectory)/kubernetes"
+              artifact: kubernetes-manifests
+
+  # ─────────────────────────────────────────
+  # Stage 3: Deploy to Staging (AKS)
+  # ─────────────────────────────────────────
+  - stage: DeployStaging
+    displayName: "Deploy to Staging (AKS)"
+    dependsOn: Build
+    condition: succeeded()
+    jobs:
+      - deployment: DeployToStaging
+        displayName: "Helm Deploy to AKS Staging"
+        environment: staging
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: DownloadPipelineArtifact@2
+                  inputs:
+                    artifact: kubernetes-manifests
+                    path: "$(Pipeline.Workspace)/kubernetes"
+
+                - task: AzureCLI@2
+                  displayName: "Get AKS Credentials"
+                  inputs:
+                    azureSubscription: "$(azureSubscription)"
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az aks get-credentials \
+                        --resource-group $(resourceGroup) \
+                        --name $(aksCluster) \
+                        --overwrite-existing
+
+                - task: HelmInstaller@1
+                  inputs:
+                    helmVersion: "3.14.0"
+
+                - task: HelmDeploy@0
+                  displayName: "Helm Upgrade — Staging"
+                  inputs:
+                    connectionType: None
+                    namespace: fintech-staging
+                    command: upgrade
+                    chartType: FilePath
+                    chartPath: "$(Pipeline.Workspace)/kubernetes/helm/fintech-app"
+                    releaseName: fintech-app
+                    overrideValues: "image.tag=$(tag)"
+                    valueFile: "$(Pipeline.Workspace)/kubernetes/helm/fintech-app/values-staging.yaml"
+                    arguments: "--create-namespace --atomic --timeout 5m --wait"
+
+  # ─────────────────────────────────────────
+  # Stage 4: Deploy to Production (AKS)
+  # ─────────────────────────────────────────
+  - stage: DeployProduction
+    displayName: "Deploy to Production (AKS)"
+    dependsOn: DeployStaging
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployToProduction
+        displayName: "Helm Deploy to AKS Production"
+        environment: production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: "Get AKS Credentials"
+                  inputs:
+                    azureSubscription: "$(azureSubscription)"
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az aks get-credentials \
+                        --resource-group $(resourceGroup) \
+                        --name $(aksCluster) \
+                        --overwrite-existing
+
+                - task: HelmDeploy@0
+                  displayName: "Helm Upgrade — Production"
+                  inputs:
+                    connectionType: None
+                    namespace: fintech
+                    command: upgrade
+                    chartType: FilePath
+                    chartPath: "$(Pipeline.Workspace)/kubernetes/helm/fintech-app"
+                    releaseName: fintech-app
+                    overrideValues: "image.tag=$(tag)"
+                    valueFile: "$(Pipeline.Workspace)/kubernetes/helm/fintech-app/values.yaml"
+                    arguments: "--create-namespace --atomic --timeout 10m --wait"

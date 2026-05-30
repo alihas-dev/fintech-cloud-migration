@@ -1,0 +1,57 @@
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfstate.lock.info
+*.tfplan
+terraform.tfvars
+!*.tfvars.example
+.terraform.lock.hcl
+
+# Secrets & Credentials
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+secrets.yaml
+*-secret.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+
+# Lambda zips (built artifacts)
+scripts/lambda/*.zip
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Helm
+*.tgz
+charts/
+
+# Ansible
+*.retry
+ansible/roles/*/files/secret*
+
+# Logs
+*.log
+logs/
+
+# Coverage
+.coverage
+htmlcov/
