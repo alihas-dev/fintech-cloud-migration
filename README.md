@@ -6,7 +6,7 @@
 ![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub%20Actions%20%7C%20ArgoCD-orange)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
-> Enterprise-grade multi-cloud migration and platform modernization framework for FinTech workloads — built with **Infrastructure as Code**, **GitOps**, and **SRE best practices**.
+> Enterprise-grade multi-cloud migration and platform modernization framework for FinTech workloads - built with **Infrastructure as Code**, **GitOps**, and **SRE best practices**.
 
 ---
 
